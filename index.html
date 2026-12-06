@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>GoRide</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+:root{--ac:#0a7d2c;--bg:#fff;--tx:#161616;--mu:#666;--bd:#d9d9d9;--sf:#f4f4f4}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%}
+body{font:15px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:var(--tx);background:var(--bg);display:flex;flex-direction:column;max-width:560px;margin:auto}
+#map{flex:1;min-height:200px;background:var(--sf)}
+#panel{border-top:1px solid var(--bd);max-height:65%;overflow-y:auto;padding:14px 14px calc(14px + env(safe-area-inset-bottom,0px))}
+label{display:block;font-size:12px;color:var(--mu);margin:9px 0 3px}
+.f{display:flex;gap:6px;margin-top:4px}
+input,select{flex:1;width:100%;padding:11px;border:1px solid var(--bd);border-radius:6px;font:inherit;background:var(--bg);color:var(--tx)}
+button.b{padding:11px 14px;border:1px solid var(--bd);border-radius:6px;background:var(--sf);font:inherit;color:var(--tx);cursor:pointer}
+button.p{width:100%;margin-top:12px;padding:13px;border:0;border-radius:6px;background:var(--ac);color:#fff;font:inherit;font-weight:600;cursor:pointer}
+button.p:disabled{background:#aaa}
+button.w{width:100%;margin-top:8px}
+.res{border:1px solid var(--bd);border-radius:6px;margin-top:4px}
+.res div{padding:9px 11px;border-bottom:1px solid var(--bd);cursor:pointer;font-size:13px}
+.res div:last-child{border:0}
+.seg{display:flex;border:1px solid var(--bd);border-radius:6px;overflow:hidden;margin-top:4px}
+.seg div{flex:1;text-align:center;padding:10px 4px;cursor:pointer;font-size:14px}
+.seg div+div{border-left:1px solid var(--bd)}
+.seg .on{background:var(--ac);color:#fff}
+.row{display:flex;justify-content:space-between;padding:5px 0}
+.sum,.card{background:var(--sf);border-radius:6px;padding:8px 12px;margin-top:10px}
+.item{padding:9px 0;border-bottom:1px solid var(--bd)}
+.item small,.card small{color:var(--mu);display:block}
+.st{display:inline-block;font-size:12px;border:1px solid var(--ac);color:var(--ac);border-radius:4px;padding:0 6px}
+.note{font-size:12px;color:var(--mu);margin-top:8px}
+.hid{display:none}
+@media (prefers-color-scheme:dark){:root{--bg:#141414;--tx:#eee;--mu:#9a9a9a;--bd:#333;--sf:#1f1f1f;--ac:#2fb457}}
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="panel">
+
+<section id="s-role">
+ <b>Pilih peran</b>
+ <button class="p" id="b-c">Saya pelanggan</button>
+ <button class="b w" id="b-d">Saya driver</button>
+ <div id="hist"></div>
+</section>
+
+<section id="s-cform" class="hid">
+ <label>Jemput</label>
+ <div class="f"><input id="in-pick" placeholder="Cari alamat jemput"><button class="b" id="gps">Lokasi saya</button></div>
+ <div class="res hid" id="r-pick"></div>
+ <label>Tujuan</label>
+ <input id="in-dest" placeholder="Cari alamat tujuan atau ketuk peta">
+ <div class="res hid" id="r-dest"></div>
+ <label>Kendaraan</label>
+ <div class="seg" id="seg-mode"><div class="on" data-v="motor">Motor</div><div data-v="mobil">Mobil</div></div>
+ <label>Pembayaran (langsung ke driver)</label>
+ <div class="seg" id="seg-pay"><div class="on" data-v="tunai">Tunai</div><div data-v="transfer">Transfer</div><div data-v="qris">QRIS</div></div>
+ <div class="sum hid" id="sum">
+  <div class="row"><span>Jarak</span><b id="s-km"></b></div>
+  <div class="row"><span>Perkiraan waktu</span><b id="s-min"></b></div>
+  <div class="row"><span>Tarif</span><b id="s-price"></b></div>
+ </div>
+ <button class="p" id="b-order" disabled>Cari driver</button>
+</section>
+
+<section id="s-dprof" class="hid">
+ <label>Profil driver</label>
+ <input id="d-name" placeholder="Nama">
+ <div class="f"><input id="d-veh" placeholder="Kendaraan"><input id="d-plate" placeholder="Plat nomor"></div>
+ <label>Jenis kendaraan</label>
+ <select id="d-mode"><option value="motor">Motor</option><option value="mobil">Mobil</option></select>
+ <button class="p" id="b-online">Mulai online</button>
+</section>
+
+<section id="s-live" class="hid"></section>
+<p class="note" id="msg"></p>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+/* ===== KONFIGURASI =====
+   RELAY: layanan pub/sub publik (ntfy) yang HANYA dipakai untuk mempertemukan pelanggan dan driver.
+          Ganti ke ntfy milik sendiri bila perlu. Pesanan, status, dan lokasi lewat WebRTC langsung.
+   NS:    awalan topik, ganti dengan kata unik agar tidak bercampur dengan pengguna lain. */
+const CFG={RELAY:'https://ntfy.sh',NS:'goride-p2p-v1',BASE:5000,PER_KM:{motor:2500,mobil:4500},MIN:9000,
+  SEARCH_MS:180000,REQ_KM:6,CONNECT_MS:25000,ICE:[{urls:'stun:stun.l.google.com:19302'}]};
+
+const $=s=>document.querySelector(s);
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const rp=n=>'Rp '+Math.round(n).toLocaleString('id-ID');
+const LS={get:(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch(e){return d}},set:(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
+const okPt=p=>p&&Number.isFinite(p.lat)&&Number.isFinite(p.lng)&&Math.abs(p.lat)<=90&&Math.abs(p.lng)<=180;
+const short=l=>String(l).split(',').slice(0,2).join(',');
+const txt=(s,n)=>String(s==null?'':s).slice(0,n);
+const rid=()=>Array.from(crypto.getRandomValues(new Uint8Array(8)),b=>b.toString(16).padStart(2,'0')).join('');
+const rad=x=>x*Math.PI/180;
+const distKm=(a,b)=>{const h=Math.sin(rad(b.lat-a.lat)/2)**2+Math.cos(rad(a.lat))*Math.cos(rad(b.lat))*Math.sin(rad(b.lng-a.lng)/2)**2;return 12742*Math.asin(Math.sqrt(h))};
+
+let role,pc,dc,es=null,watch=null,lastSent=0,routeLayer=null,info=null,mode='motor',pay='tunai';
+let prof=null,myPos=null,curCell='',reqId='',reqTimer=null,connTimer=null,searchTimer=null,starting=false;
+let S={order:null,status:'',driver:null,payInfo:'',logs:[],reqs:[],pendingPay:''};
+const pts={pick:null,dest:null},mk={},seen=new Set();
+
+/* ===== peta ===== */
+const map=L.map('map',{zoomControl:false}).setView([-6.2088,106.8456],12);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'&copy; OpenStreetMap'}).addTo(map);
+L.control.zoom({position:'topright'}).addTo(map);
+function mark(k,lat,lng,tip){if(mk[k])mk[k].setLatLng([lat,lng]);else mk[k]=L.marker([lat,lng]).addTo(map);mk[k].bindTooltip(tip)}
+function unmark(k){if(mk[k]){map.removeLayer(mk[k]);delete mk[k]}}
+async function getRoute(a,b){
+  const r=await fetch(`https://router.project-osrm.org/route/v1/driving/${a.lng},${a.lat};${b.lng},${b.lat}?overview=full&geometries=geojson`);
+  const j=await r.json();if(j.code!=='Ok')throw 0;const rt=j.routes[0];
+  if(routeLayer)map.removeLayer(routeLayer);
+  routeLayer=L.geoJSON(rt.geometry,{style:{color:'#0a7d2c',weight:5}}).addTo(map);
+  map.fitBounds(routeLayer.getBounds(),{padding:[30,30]});
+  return{km:rt.distance/1000,min:Math.max(1,Math.round(rt.duration/60))};
+}
+async function reverse(lat,lng){
+  try{const j=await (await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}`)).json();return j.display_name||`${lat.toFixed(5)}, ${lng.toFixed(5)}`}
+  catch(e){return `${lat.toFixed(5)}, ${lng.toFixed(5)}`}
+}
+
+/* ===== form pelanggan ===== */
+async function setPoint(k,lat,lng,label){
+  pts[k]={lat,lng,label};$('#in-'+k).value=label;$('#r-'+k).classList.add('hid');
+  mark(k,lat,lng,k==='pick'?'Jemput':'Tujuan');
+  if(!(pts.pick&&pts.dest)){map.setView([lat,lng],15);return}
+  $('#msg').textContent='Menghitung rute...';
+  try{info=await getRoute(pts.pick,pts.dest);updatePrice();$('#msg').textContent=''}
+  catch(e){info=null;$('#sum').classList.add('hid');$('#b-order').disabled=true;$('#msg').textContent='Rute tidak ditemukan. Periksa koneksi atau ubah titik.'}
+}
+function updatePrice(){
+  if(!info)return;
+  info.price=Math.max(CFG.MIN,Math.round((CFG.BASE+info.km*CFG.PER_KM[mode])/500)*500);
+  $('#s-km').textContent=info.km.toFixed(1)+' km';$('#s-min').textContent=info.min+' menit';$('#s-price').textContent=rp(info.price);
+  $('#sum').classList.remove('hid');$('#b-order').disabled=false;
+}
+let tm;
+['pick','dest'].forEach(k=>$('#in-'+k).addEventListener('input',e=>{
+  clearTimeout(tm);const q=e.target.value.trim();
+  if(q.length<3){$('#r-'+k).classList.add('hid');return}
+  tm=setTimeout(async()=>{
+    try{
+      const j=await (await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&countrycodes=id&q='+encodeURIComponent(q))).json();
+      const box=$('#r-'+k);box.innerHTML=j.length?'':'<div>Tidak ada hasil</div>';
+      j.forEach(x=>{const d=document.createElement('div');d.textContent=x.display_name;d.onclick=()=>setPoint(k,+x.lat,+x.lon,x.display_name);box.appendChild(d)});
+      box.classList.remove('hid');
+    }catch(e){}
+  },500);
+}));
+map.on('click',async e=>{
+  if(role!=='customer'||$('#s-cform').classList.contains('hid'))return;
+  setPoint(pts.pick?'dest':'pick',e.latlng.lat,e.latlng.lng,await reverse(e.latlng.lat,e.latlng.lng));
+});
+$('#gps').onclick=()=>{
+  if(!navigator.geolocation){$('#msg').textContent='Perangkat tidak mendukung GPS.';return}
+  $('#msg').textContent='Mengambil lokasi...';
+  navigator.geolocation.getCurrentPosition(async p=>{setPoint('pick',p.coords.latitude,p.coords.longitude,await reverse(p.coords.latitude,p.coords.longitude));$('#msg').textContent=''},
+  ()=>{$('#msg').textContent='Izin lokasi ditolak atau GPS tidak aktif (butuh HTTPS).'},{enableHighAccuracy:true,timeout:15000});
+};
+function seg(id,fn){document.querySelectorAll(id+' div').forEach(d=>d.onclick=()=>{document.querySelectorAll(id+' div').forEach(x=>x.classList.remove('on'));d.classList.add('on');fn(d.dataset.v)})}
+seg('#seg-mode',v=>{mode=v;updatePrice()});seg('#seg-pay',v=>{pay=v});
+
+/* ===== relay (hanya untuk mempertemukan) ===== */
+const cellOf=(lat,lng)=>Math.floor(lat*20)+'_'+Math.floor(lng*20);   // kotak ~5,5 km
+const topicC=c=>`${CFG.NS}-c-${c}`, topicR=id=>`${CFG.NS}-r-${id}`;
+async function pub(topic,obj){
+  const body=JSON.stringify(obj);if(body.length>3900)throw new Error('terlalu besar');
+  const r=await fetch(`${CFG.RELAY}/${topic}`,{method:'POST',body});if(!r.ok)throw new Error('relay');
+}
+function sub(topics,fn){
+  const e=new EventSource(`${CFG.RELAY}/${topics.join(',')}/sse?since=3m`);
+  e.onmessage=ev=>{try{const d=JSON.parse(ev.data);if(d.event==='message')fn(JSON.parse(d.message))}catch(x){}};
+  return e;
+}
+const b64=u=>{let s='';u.forEach(c=>s+=String.fromCharCode(c));return btoa(s)};
+const ub64=t=>Uint8Array.from(atob(t),c=>c.charCodeAt(0));
+async function pack(d){
+  const s=JSON.stringify(d);
+  if('CompressionStream' in window)return 'Z'+b64(new Uint8Array(await new Response(new Blob([s]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer()));
+  return 'P'+b64(new TextEncoder().encode(s));
+}
+async function unpack(t){
+  const u=ub64(t.slice(1));
+  if(t[0]==='Z')return JSON.parse(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text());
+  return JSON.parse(new TextDecoder().decode(u));
+}
+
+/* ===== WebRTC ===== */
+function newPC(){
+  const p=pc=new RTCPeerConnection({iceServers:CFG.ICE});
+  p.onconnectionstatechange=()=>{if(p===pc&&['failed','closed'].includes(p.connectionState))onLost()};
+}
+function closePC(){
+  if(dc){dc.onopen=dc.onclose=dc.onmessage=null;try{dc.close()}catch(e){}}
+  if(pc){pc.onconnectionstatechange=null;try{pc.close()}catch(e){}}
+  pc=dc=null;
+}
+function gathered(){return new Promise(r=>{
+  if(pc.iceGatheringState==='complete')return r();
+  const p=pc,f=()=>{if(p.iceGatheringState==='complete'){p.removeEventListener('icegatheringstatechange',f);r()}};
+  p.addEventListener('icegatheringstatechange',f);setTimeout(r,6000);
+})}
+function bind(ch){dc=ch;ch.onopen=onOpen;ch.onclose=onLost;ch.onmessage=e=>{try{onMsg(JSON.parse(e.data))}catch(x){}}}
+const send=o=>{if(dc&&dc.readyState==='open')dc.send(JSON.stringify(o))};
+
+/* ===== notifikasi ===== */
+function beep(){try{const c=new (window.AudioContext||window.webkitAudioContext)(),o=c.createOscillator();o.frequency.value=880;o.connect(c.destination);o.start();o.stop(c.currentTime+.25)}catch(e){}}
+function notify(t,m){
+  S.logs.unshift({t,m,w:new Date().toLocaleTimeString('id-ID',{hour:'2-digit',minute:'2-digit'})});
+  try{if('Notification' in window&&Notification.permission==='granted')new Notification(t,{body:m})}catch(e){}
+  try{navigator.vibrate&&navigator.vibrate([200,100,200])}catch(e){}
+  beep();render();
+}
+function ask(){try{if('Notification' in window&&Notification.permission==='default')Notification.requestPermission()}catch(e){}}
+function show(id){['role','cform','dprof','live'].forEach(x=>$('#s-'+x).classList.toggle('hid',x!==id))}
+
+/* ===== PELANGGAN ===== */
+$('#b-c').onclick=()=>{role='customer';ask();show('cform')};
+$('#b-order').onclick=async()=>{
+  if(!info)return;
+  S.order={pickup:pts.pick,dest:pts.dest,mode,pay,km:+info.km.toFixed(2),min:info.min,price:info.price};
+  $('#b-order').disabled=true;$('#msg').textContent='Menghubungi relay...';
+  try{S.t0=Date.now();await startSearch();$('#msg').textContent='';show('live');
+    searchTimer=setTimeout(()=>{if(['searching','connecting'].includes(S.status))endSearch('nodriver','Tidak ada driver yang menjawab','Coba lagi beberapa saat.')},CFG.SEARCH_MS);
+    notify('Mencari driver','Pesanan disiarkan ke driver di sekitarmu.');
+  }catch(e){$('#msg').textContent='Tidak bisa menghubungi relay. Periksa internet.';$('#b-order').disabled=false}
+};
+async function startSearch(){
+  if(starting)return;starting=true;
+  try{
+    closePC();reqId=rid();S.status='searching';
+    newPC();bind(pc.createDataChannel('goride'));
+    await pc.setLocalDescription(await pc.createOffer());await gathered();
+    const o=S.order,cell=cellOf(o.pickup.lat,o.pickup.lng);
+    const req={k:'req',id:reqId,ts:Date.now(),pick:{lat:+o.pickup.lat.toFixed(3),lng:+o.pickup.lng.toFixed(3)},destLabel:txt(short(o.dest.label),80),km:o.km,price:o.price,mode:o.mode,pay:o.pay,offer:await pack(pc.localDescription)};
+    await pub(topicC(cell),req);
+    clearInterval(reqTimer);reqTimer=setInterval(()=>{if(S.status==='searching')pub(topicC(cell),req).catch(()=>{})},25000);
+    if(es)es.close();const myId=reqId;
+    es=sub([topicR(myId)],async m=>{
+      if(m.k!=='ans'||m.id!==myId||S.status!=='searching')return;
+      S.status='connecting';render();
+      pub(topicC(cell),{k:'taken',id:myId}).catch(()=>{});
+      try{await pc.setRemoteDescription(await unpack(m.answer))}catch(e){retry();return}
+      clearTimeout(connTimer);connTimer=setTimeout(()=>{if(S.status==='connecting')retry()},CFG.CONNECT_MS);
+    });
+  }finally{starting=false}
+}
+function retry(){
+  if(Date.now()-S.t0>CFG.SEARCH_MS){endSearch('nodriver','Tidak ada driver yang menjawab','Coba lagi beberapa saat.');return}
+  notify('Driver tidak merespons','Mencari driver lain...');
+  startSearch().catch(()=>endSearch('nodriver','Relay tidak bisa dihubungi','Periksa internet.'));
+}
+function endSearch(st,t,m){
+  clearInterval(reqTimer);clearTimeout(connTimer);clearTimeout(searchTimer);
+  if(es){es.close();es=null}
+  pub(topicC(cellOf(S.order.pickup.lat,S.order.pickup.lng)),{k:'taken',id:reqId}).catch(()=>{});
+  closePC();S.status=st;notify(t,m);
+}
+function cancelOrder(){send({t:'cancel'});endSearch('cancelled','Dibatalkan','Pesanan dibatalkan.')}
+
+function custMsg(m){
+  if(m.t==='hello'&&S.status==='connecting'){
+    clearTimeout(connTimer);clearTimeout(searchTimer);clearInterval(reqTimer);if(es){es.close();es=null}
+    const d=m.driver||{};S.driver={name:txt(d.name,60),vehicle:txt(d.vehicle,60),plate:txt(d.plate,15)};
+    S.payInfo=txt(m.payInfo,300);S.status='accepted';notify('Driver ditemukan',S.driver.name+' menuju lokasi jemput.');
+  }else if(m.t==='loc'&&okPt(m))mark('drv',m.lat,m.lng,'Driver');
+  else if(m.t==='status'&&m.s==='on_trip'&&S.status==='accepted'){S.status='on_trip';notify('Perjalanan dimulai','Selamat jalan.')}
+  else if(m.t==='status'&&m.s==='done'&&S.status==='on_trip'){
+    S.status='done';notify('Perjalanan selesai',rp(S.order.price)+' - '+S.order.pay);
+    const h=LS.get('gp_hist',[]);h.unshift({d:short(S.order.dest.label),p:S.order.price,pay:S.order.pay,drv:S.driver.name,w:new Date().toLocaleString('id-ID')});LS.set('gp_hist',h.slice(0,10));
+  }
+}
+
+/* ===== DRIVER ===== */
+$('#b-d').onclick=()=>{role='driver';ask();const p=LS.get('gp_drv',{});$('#d-name').value=p.name||'';$('#d-veh').value=p.vehicle||'';$('#d-plate').value=p.plate||'';$('#d-mode').value=p.mode||'motor';show('dprof')};
+$('#b-online').onclick=()=>{
+  const p={name:txt($('#d-name').value.trim(),60),vehicle:txt($('#d-veh').value.trim(),60),plate:txt($('#d-plate').value.trim().toUpperCase(),15),mode:$('#d-mode').value};
+  if(!p.name||!p.vehicle||!p.plate){$('#msg').textContent='Lengkapi nama, kendaraan, dan plat nomor.';return}
+  if(!navigator.geolocation){$('#msg').textContent='Perangkat tidak mendukung GPS.';return}
+  LS.set('gp_drv',p);prof=p;$('#msg').textContent='Mengambil lokasi...';
+  navigator.geolocation.getCurrentPosition(pos=>{
+    myPos={lat:pos.coords.latitude,lng:pos.coords.longitude};$('#msg').textContent='';
+    S.status='idle';show('live');startGPS();resub();map.setView([myPos.lat,myPos.lng],14);mark('me',myPos.lat,myPos.lng,'Posisi saya');
+    notify('Online','Menunggu pesanan di sekitarmu.');
+    setInterval(()=>{const n=Date.now();const l=S.reqs.length;S.reqs=S.reqs.filter(r=>n-r.ts<CFG.SEARCH_MS);if(l!==S.reqs.length)render()},5000);
+  },()=>{$('#msg').textContent='Izin lokasi diperlukan agar bisa menerima pesanan (butuh HTTPS).'},{enableHighAccuracy:true,timeout:15000});
+};
+function startGPS(){
+  watch=navigator.geolocation.watchPosition(p=>{
+    myPos={lat:p.coords.latitude,lng:p.coords.longitude};mark('me',myPos.lat,myPos.lng,'Posisi saya');resub();
+    if(Date.now()-lastSent>3000){lastSent=Date.now();send({t:'loc',lat:myPos.lat,lng:myPos.lng})}
+  },()=>{$('#msg').textContent='GPS tidak bisa dibaca. Pelanggan tidak melihat posisimu.'},{enableHighAccuracy:true});
+}
+function resub(){
+  const c=cellOf(myPos.lat,myPos.lng);if(c===curCell&&es)return;curCell=c;
+  const[a,b]=c.split('_').map(Number),t=[];
+  for(let i=-1;i<=1;i++)for(let j=-1;j<=1;j++)t.push(topicC((a+i)+'_'+(b+j)));
+  if(es)es.close();es=sub(t,relayMsg);
+}
+function relayMsg(m){
+  if(m.k==='taken'){const n=S.reqs.length;S.reqs=S.reqs.filter(r=>r.id!==m.id);if(n!==S.reqs.length)render();return}
+  if(m.k!=='req'||S.status!=='idle'||seen.has(m.id)||!prof)return;
+  if(!(Date.now()-m.ts<CFG.SEARCH_MS)||m.mode!==prof.mode||!okPt(m.pick)||!['tunai','transfer','qris'].includes(m.pay))return;
+  if(typeof m.offer!=='string'||!(+m.price>=1000&&+m.price<=5e6))return;
+  const d=distKm(myPos,m.pick);if(d>CFG.REQ_KM)return;
+  seen.add(m.id);
+  S.reqs.push({id:m.id,ts:m.ts,dist:d,dest:txt(m.destLabel,80),km:+m.km||0,price:Math.round(+m.price),pay:m.pay,offer:m.offer});
+  notify('Pesanan baru',txt(m.destLabel,60)+' - '+rp(+m.price));
+}
+async function acceptReq(id){
+  const r=S.reqs.find(x=>x.id===id);if(!r)return;
+  const pi=txt(($('#pi-'+id)||{}).value||'',300).trim();
+  if(r.pay!=='tunai'&&!pi){$('#msg').textContent='Isi nomor rekening atau QRIS untuk pembayaran.';return}
+  $('#msg').textContent='';S.pendingPay=pi;S.reqs=[];S.status='connecting';render();
+  try{
+    closePC();newPC();pc.ondatachannel=e=>bind(e.channel);
+    await pc.setRemoteDescription(await unpack(r.offer));
+    await pc.setLocalDescription(await pc.createAnswer());await gathered();
+    await pub(topicR(id),{k:'ans',id,answer:await pack(pc.localDescription)});
+    clearTimeout(connTimer);connTimer=setTimeout(()=>{if(S.status==='connecting')driverReset('Pesanan diambil driver lain','Atau pelanggan tidak merespons.')},CFG.CONNECT_MS);
+  }catch(e){driverReset('Gagal terhubung','Pesanan dilewati.')}
+}
+function skipReq(id){S.reqs=S.reqs.filter(r=>r.id!==id);render()}
+function driverReset(t,m){
+  clearTimeout(connTimer);closePC();S.status='idle';S.order=null;S.reqs=[];
+  ['pick','dest','drv'].forEach(unmark);if(routeLayer){map.removeLayer(routeLayer);routeLayer=null}
+  if(myPos)map.setView([myPos.lat,myPos.lng],14);
+  if(t)notify(t,m);else render();
+}
+function drvMsg(m){
+  if(m.t==='order'&&S.status==='connecting'){
+    const o=m.o;
+    if(!o||!okPt(o.pickup)||!okPt(o.dest)||!['tunai','transfer','qris'].includes(o.pay)||!(+o.price>=1000&&+o.price<=5e6))return;
+    clearTimeout(connTimer);
+    S.order={pickup:{lat:o.pickup.lat,lng:o.pickup.lng,label:txt(o.pickup.label,200)},dest:{lat:o.dest.lat,lng:o.dest.lng,label:txt(o.dest.label,200)},mode:o.mode,pay:o.pay,km:+o.km||0,price:Math.round(+o.price)};
+    S.status='accepted';mark('pick',o.pickup.lat,o.pickup.lng,'Jemput');mark('dest',o.dest.lat,o.dest.lng,'Tujuan');
+    getRoute(S.order.pickup,S.order.dest).catch(()=>{});
+    notify('Pesanan diterima',short(S.order.dest.label)+' - '+rp(S.order.price));
+  }else if(m.t==='cancel'&&['accepted','on_trip'].includes(S.status)){S.status='cancelled';notify('Pesanan dibatalkan','Pelanggan membatalkan.')}
+}
+function startTrip(){send({t:'status',s:'on_trip'});S.status='on_trip';render()}
+function finish(){send({t:'status',s:'done'});S.status='done';notify('Selesai','Perjalanan selesai.')}
+
+/* ===== pesan dari channel ===== */
+function onOpen(){
+  if(role==='customer')send({t:'order',o:S.order});
+  else send({t:'hello',driver:{name:prof.name,vehicle:prof.vehicle,plate:prof.plate},payInfo:S.pendingPay});
+}
+function onMsg(m){role==='customer'?custMsg(m):drvMsg(m)}
+function onLost(){
+  if(role==='customer'){
+    if(S.status==='connecting')retry();
+    else if(['accepted','on_trip'].includes(S.status)){S.status='lost';notify('Koneksi terputus','Hubungi driver langsung bila perjalanan berlangsung.')}
+  }else{
+    if(S.status==='connecting')driverReset('Koneksi gagal','Menunggu pesanan lagi.');
+    else if(['accepted','on_trip'].includes(S.status)){S.status='lost';notify('Koneksi terputus','Pelanggan tidak terhubung lagi.')}
+  }
+}
+
+/* ===== tampilan ===== */
+const LBL={searching:'Mencari driver terdekat',connecting:'Menghubungkan ke driver',accepted:'Driver menuju lokasi jemput',on_trip:'Dalam perjalanan',done:'Selesai',cancelled:'Dibatalkan',nodriver:'Driver tidak ditemukan',lost:'Koneksi terputus',idle:'Online, menunggu pesanan'};
+function restart(){location.reload()}
+function render(){
+  const el=$('#s-live');if(el.classList.contains('hid'))return;
+  const o=S.order,end=['done','cancelled','nodriver','lost'].includes(S.status);
+  let h=`<span class="st">${esc(LBL[S.status]||S.status)}</span>`;
+  if(o&&!(role==='driver'&&S.status==='idle'))h+=`<div class="card"><b>${esc(short(o.dest.label))}</b><small>Jemput: ${esc(short(o.pickup.label))}</small><small>${esc(o.mode)} - ${o.km} km - ${rp(o.price)} - ${esc(o.pay)}</small></div>`;
+  if(role==='customer'){
+    if(S.driver&&['accepted','on_trip','done'].includes(S.status))h+=`<div class="card"><b>${esc(S.driver.name)}</b><small>${esc(S.driver.vehicle)} - ${esc(S.driver.plate)}</small></div>`;
+    if(S.payInfo&&['accepted','on_trip'].includes(S.status))h+=`<div class="card"><b>Bayar langsung ke driver</b><small>${esc(S.payInfo)}</small></div>`;
+    if(['searching','connecting','accepted'].includes(S.status))h+=`<button class="b w" onclick="cancelOrder()">Batalkan</button>`;
+  }else{
+    if(S.status==='idle')h+=S.reqs.length?S.reqs.map(r=>`<div class="card"><b>${esc(r.dest)}</b><small>Jemput ${r.dist.toFixed(1)} km dari kamu - perjalanan ${r.km} km</small><small>${rp(r.price)} - ${esc(r.pay)}</small>${r.pay!=='tunai'?`<input id="pi-${r.id}" placeholder="Rekening / QRIS: BCA 123 a.n. Budi" style="margin-top:6px">`:''}<div class="f"><button class="p" style="margin-top:8px" onclick="acceptReq('${r.id}')">Terima</button><button class="b" style="margin-top:8px" onclick="skipReq('${r.id}')">Lewati</button></div></div>`).join(''):'<p class="note">Belum ada pesanan di sekitarmu. Biarkan halaman ini tetap terbuka.</p>';
+    if(S.status==='accepted')h+=`<a href="https://www.google.com/maps/dir/?api=1&destination=${o.pickup.lat},${o.pickup.lng}" target="_blank" rel="noopener"><button class="b w" type="button">Buka navigasi jemput</button></a><button class="p" onclick="startTrip()">Penumpang naik, mulai</button>`;
+    if(S.status==='on_trip')h+=`<a href="https://www.google.com/maps/dir/?api=1&destination=${o.dest.lat},${o.dest.lng}" target="_blank" rel="noopener"><button class="b w" type="button">Buka navigasi tujuan</button></a><button class="p" onclick="finish()">Selesai${o.pay==='tunai'?', tunai diterima':', pembayaran diterima'}</button>`;
+    if(end)h+=`<button class="p" onclick="driverReset()">Kembali online</button>`;
+  }
+  if(role==='customer'&&end)h+=`<button class="p" onclick="restart()">Mulai lagi</button>`;
+  if(S.logs.length)h+='<label>Notifikasi</label>'+S.logs.slice(0,6).map(n=>`<div class="item"><b>${esc(n.t)}</b><small>${esc(n.m)} - ${esc(n.w)}</small></div>`).join('');
+  el.innerHTML=h;
+}
+const hs=LS.get('gp_hist',[]);
+if(hs.length)$('#hist').innerHTML='<label>Riwayat terakhir</label>'+hs.map(x=>`<div class="item"><b>${esc(x.d)}</b><small>${rp(x.p)} - ${esc(x.pay)} - ${esc(x.drv)} - ${esc(x.w)}</small></div>`).join('');
+</script>
+</body>
+</html>
